@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Antria Group · 3PL Dashboard</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#020c1b;color:#e2e8f0;font-family:'DM Sans',system-ui,sans-serif}
+::-webkit-scrollbar{width:4px;height:4px}
+::-webkit-scrollbar-thumb{background:#1e3a5f;border-radius:4px}
+button{cursor:pointer;font-family:inherit;border:none;background:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes fadeIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+.fade-in{animation:fadeIn .3s ease both}
+</style>
+</head>
+<body>
+<div id="root">
+  <div style="display:flex;align-items:center;justify-content:center;height:100vh;gap:12px;color:#38bdf8;font-size:14px">
+    <div style="width:20px;height:20px;border:2px solid #1e3a5f;border-top-color:#38bdf8;border-radius:50%;animation:spin .8s linear infinite"></div>
+    Загрузка дашборда…
+  </div>
+</div>
+
+<script type="module">
+import { createElement as h, useState, useEffect, useMemo, Fragment } from 'https://esm.sh/react@18';
+import { createRoot } from 'https://esm.sh/react-dom@18/client';
+import {
+  ComposedChart, BarChart, Bar, Line, XAxis, YAxis, CartesianGrid,
+  Tooltip, ResponsiveContainer, AreaChart, Area, Cell, Legend
+} from 'https://esm.sh/recharts@2.12.7';
+
+// ── Config ───────────────────────────────────────────────────
+const SB  = 'https://onsygliokkexvibydkwm.supabase.co';
+const KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9uc3lnbGlva2tleHZpYnlka3dtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg3NTM2MjIsImV4cCI6MjA5NDMyOTYyMn0.NVeDgP6eS5azFUWlfzKdhjmX2AI3tKZqF9x4YnCKTak';
+
+const MAGNIT_ID = '117b4080-1e58-4a52-a002-683c88acdd60';
+const OZON_ID   = '4dd48565-dea4-4abf-8a25-5e53fd8fe79d';
+const ADMIN_FEE = 15_000_000;
+
+const CLIENT_META = {
+  magnit_cosmetic: { label:'Magnit Cosmetics', color:'#f59e0b', id:MAGNIT_ID, emoji:'🧴' },
+  ozon_bond:       { label:'Ozon Bond',         color:'#38bdf8', id:OZON_ID,   emoji:'📦' },
+};
+const OP_LABELS = {
+  inbound_homo_pallet:'Паллеты (гомо)', inbound_bulk_in:'Bulk in',
+  inbound_hetero_pallet:'Паллеты (гетеро)', inbound_hetero_box:'Гетеро короба',
+  outbound_bulk_out:'Bulk out', picking_unit:'Пикинг штучный',
+  picking_box:'Пикинг коробами', storage_pallet_cell:'Хранение паллет',
+};
+const OP_COLORS = ['#f59e0b','#38bdf8','#a78bfa','#34d399','#f87171','#fb923c','#60a5fa','#e879f9'];
+const MONTH_RU  = ['','Янв','Фев','Мар','Апр','Май','Июн','Июл','Авг','Сен','Окт','Ноя','Дек'];
+
+// ── Helpers ──────────────────────────────────────────────────
+const api = p => fetch(`${SB}/rest/v1/${p}`,{headers:{apikey:KEY,Authorization:`Bearer ${KEY}`}}).then(r=>r.json());
+
+const fSom = (n, short=false) => {
+  if (n==null) return '—';
+  if (short) {
+    if (n>=1e9) return `${(n/1e9).toFixed(1)} млрд сум`;
+    if (n>=1e6) return `${(n/1e6).toFixed(1)} млн сум`;
+    if (n>=1e3) return `${(n/1e3).toFixed(0)} тыс сум`;
+  }
+  return new Intl.NumberFormat('ru-RU',{maximumFractionDigits:0}).format(n)+' сум';
+};
+const fInt = n => n!=null ? new Intl.NumberFormat('ru-RU').format(n) : '—';
+const xLabel = (v, period) => period==='week' ? `W${v}` : `${MONTH_RU[+String(v).split('-')[1]]}`;
+
+// ── Tooltip ──────────────────────────────────────────────────
+const ChartTip = ({active,payload,label,period}) => {
+  if (!active||!payload?.length) return null;
+  return h('div',{style:{background:'#071224',border:'1px solid #1e3a5f',borderRadius:10,padding:'12px 16px',fontSize:12,minWidth:220}},
+    h('p',{style:{color:'#64748b',marginBottom:8,fontWeight:700}},
+      period==='week' ? `Неделя ${label}` : `${MONTH_RU[+String(label).split('-')[1]]} ${String(label).split('-')[0]}`
+    ),
+    ...payload.map((p,i)=>h('div',{key:i,style:{display:'flex',justifyContent:'space-between',gap:16,marginBottom:3}},
+      h('span',{style:{color:p.color}},p.name),
+      h('span',{style:{color:'#e2e8f0',fontWeight:700,fontFamily:'monospace'}},fSom(p.value,true))
+    ))
+  );
+};
+
+// ── KPI Card ─────────────────────────────────────────────────
+const KCard = ({label,value,sub,color='#22d3ee',icon,delta}) =>
+  h('div',{style:{background:'linear-gradient(135deg,#0a1628,#0d1f3c)',border:'1px solid #1e3a5f',
+    borderRadius:14,padding:'20px 22px',position:'relative',overflow:'hidden'}},
+    h('div',{style:{position:'absolute',top:0,left:0,right:0,height:2,
+      background:`linear-gradient(90deg,${color}90,transparent)`}}),
+    h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'flex-start'}},
+      h('div',{style:{fontSize:11,color:'#475569',textTransform:'uppercase',letterSpacing:'0.7px',marginBottom:8}},label),
+      icon&&h('span',{style:{fontSize:18,opacity:.55}},icon)
+    ),
+    h('div',{style:{fontSize:22,fontWeight:800,color,letterSpacing:'-0.5px',marginBottom:4,
+      fontFamily:'monospace',lineHeight:1.1}},value),
+    h('div',{style:{display:'flex',alignItems:'center',gap:8}},
+      delta!=null&&h('span',{style:{fontSize:11,fontWeight:700,padding:'2px 6px',borderRadius:4,
+        background:delta>=0?'rgba(52,211,153,.12)':'rgba(248,113,113,.12)',
+        color:delta>=0?'#34d399':'#f87171'}},
+        `${delta>=0?'▲':'▼'} ${Math.abs(delta).toFixed(0)}%`
+      ),
+      sub&&h('span',{style:{fontSize:11,color:'#475569'}},sub)
+    )
+  );
+
+// ── Section wrapper ───────────────────────────────────────────
+const Panel = ({children, style={}}) =>
+  h('div',{style:{background:'linear-gradient(135deg,#050f1f,#081628)',border:'1px solid #0f2847',
+    borderRadius:16,padding:'24px 28px',...style}},children);
+
+// ═══════════════════════════════════════════════════════════════
+function App() {
+  const [ops,     setOps]     = useState([]);
+  const [tariffs, setTariffs] = useState({});
+  const [loading, setLoading] = useState(true);
+  const [client,  setClient]  = useState('all');
+  const [period,  setPeriod]  = useState('week');
+  const [tab,     setTab]     = useState('overview');
+
+  // Fetch
+  useEffect(() => {
+    setLoading(true);
+    Promise.all([
+      api('operations?select=client_id,operation_code,operation_date,quantity&order=operation_date.asc'),
+      api('tariff_warehouse?select=client_id,operation_code,rate'),
+    ]).then(([opsRaw, tariffsRaw]) => {
+      const tMap = {};
+      tariffsRaw.forEach(t => { tMap[`${t.client_id}_${t.operation_code}`] = parseFloat(t.rate); });
+      setTariffs(tMap);
+      setOps(opsRaw.filter(o => o.operation_code !== 'admin_fee'));
+      setLoading(false);
+    }).catch(()=>setLoading(false));
+  }, []);
+
+  const opRevenue = o => (tariffs[`${o.client_id}_${o.operation_code}`]||0) * parseFloat(o.quantity);
+
+  // Filter
+  const filteredOps = useMemo(() => {
+    if (client==='magnit') return ops.filter(o=>o.client_id===MAGNIT_ID);
+    if (client==='ozon')   return ops.filter(o=>o.client_id===OZON_ID);
+    return ops;
+  }, [ops, client]);
+
+  // Chart data
+  const chartData = useMemo(() => {
+    if (!Object.keys(tariffs).length) return [];
+    const grouped = {};
+    filteredOps.forEach(o => {
+      const d = new Date(o.operation_date);
+      const yr=d.getFullYear(), mon=d.getMonth()+1;
+      const jan1=new Date(yr,0,1);
+      const wk=Math.ceil(((d-jan1)/86400000+jan1.getDay()+1)/7);
+      const key = period==='week' ? `${wk}` : `${yr}-${String(mon).padStart(2,'0')}`;
+      if (!grouped[key]) grouped[key]={label:key,revenue_magnit:0,revenue_ozon:0,total:0,
+        _sort:period==='week'?wk:yr*100+mon};
+      const rev=opRevenue(o);
+      if (o.client_id===MAGNIT_ID) grouped[key].revenue_magnit+=rev;
+      else                          grouped[key].revenue_ozon+=rev;
+    });
+    // Admin fee per month
+    if (period==='month') {
+      const mm=new Set(ops.filter(o=>o.client_id===MAGNIT_ID).map(o=>o.operation_date.slice(0,7)));
+      const mo=new Set(ops.filter(o=>o.client_id===OZON_ID  ).map(o=>o.operation_date.slice(0,7)));
+      if (client!=='ozon')   [...mm].forEach(m=>{if(!grouped[m])grouped[m]={label:m,revenue_magnit:0,revenue_ozon:0,total:0,_sort:+(m.replace('-',''))};grouped[m].revenue_magnit+=ADMIN_FEE;});
+      if (client!=='magnit') [...mo].forEach(m=>{if(!grouped[m])grouped[m]={label:m,revenue_magnit:0,revenue_ozon:0,total:0,_sort:+(m.replace('-',''))};grouped[m].revenue_ozon+=ADMIN_FEE;});
+    }
+    return Object.values(grouped).sort((a,b)=>a._sort-b._sort)
+      .map(g=>({...g,total:g.revenue_magnit+g.revenue_ozon}));
+  }, [filteredOps, tariffs, period, client, ops]);
+
+  // Totals
+  const totals = useMemo(() => {
+    const revM=ops.filter(o=>o.client_id===MAGNIT_ID).reduce((s,o)=>s+opRevenue(o),0);
+    const revO=ops.filter(o=>o.client_id===OZON_ID  ).reduce((s,o)=>s+opRevenue(o),0);
+    const mM=new Set(ops.filter(o=>o.client_id===MAGNIT_ID).map(o=>o.operation_date.slice(0,7))).size;
+    const mO=new Set(ops.filter(o=>o.client_id===OZON_ID  ).map(o=>o.operation_date.slice(0,7))).size;
+    const totM=revM+mM*ADMIN_FEE, totO=revO+mO*ADMIN_FEE;
+    const last=chartData[chartData.length-1], prev=chartData[chartData.length-2];
+    const delta=prev?.total>0?((last?.total-prev?.total)/prev?.total)*100:null;
+    return {revM,revO,admM:mM*ADMIN_FEE,admO:mO*ADMIN_FEE,totM,totO,
+      total:totM+totO,delta,opsCount:ops.length,weeks:chartData.length};
+  }, [ops,tariffs,chartData]);
+
+  // Op breakdown
+  const opBreakdown = useMemo(()=>{
+    const map={};
+    filteredOps.forEach(o=>{
+      const rev=opRevenue(o);
+      if(!map[o.operation_code])map[o.operation_code]={code:o.operation_code,revenue:0,qty:0};
+      map[o.operation_code].revenue+=rev;
+      map[o.operation_code].qty+=parseFloat(o.quantity);
+    });
+    return Object.values(map).sort((a,b)=>b.revenue-a.revenue);
+  },[filteredOps,tariffs]);
+
+  const kpiRevenue = client==='magnit'?totals.totM:client==='ozon'?totals.totO:totals.total;
+  const kpiOps     = client==='magnit'?totals.revM:client==='ozon'?totals.revO:totals.revM+totals.revO;
+  const kpiAdmin   = client==='magnit'?totals.admM:client==='ozon'?totals.admO:totals.admM+totals.admO;
+  const kpiLast    = chartData[chartData.length-1]?.total;
+  const acColor    = client==='magnit'?'#f59e0b':client==='ozon'?'#38bdf8':'#e2e8f0';
+
+  if (loading) return h('div',{style:{display:'flex',alignItems:'center',justifyContent:'center',
+    height:'100vh',gap:12,color:'#38bdf8',fontSize:14}},
+    h('div',{style:{width:20,height:20,border:'2px solid #1e3a5f',borderTopColor:'#38bdf8',
+      borderRadius:'50%',animation:'spin .8s linear infinite'}}),
+    'Загрузка P&L данных…'
+  );
+
+  return h(Fragment,null,
+    // ── Header ──
+    h('div',{style:{background:'rgba(2,12,27,.95)',borderBottom:'1px solid #0f2847',
+      padding:'0 28px',display:'flex',alignItems:'center',height:56,
+      position:'sticky',top:0,zIndex:50,backdropFilter:'blur(12px)'}},
+      h('div',{style:{display:'flex',alignItems:'center',gap:10,flex:1}},
+        h('div',{style:{width:30,height:30,background:'linear-gradient(135deg,#f59e0b,#ef4444)',
+          borderRadius:8,display:'flex',alignItems:'center',justifyContent:'center',fontSize:14}},'◈'),
+        h('span',{style:{fontWeight:800,fontSize:15,letterSpacing:'-0.3px'}},'Antria'),
+        h('span',{style:{color:'#1e3a5f',margin:'0 4px',fontSize:16}},'|'),
+        h('span',{style:{color:'#475569',fontSize:13}},'3PL · Складской биллинг')
+      ),
+      // Nav
+      h('div',{style:{display:'flex',gap:2,marginRight:12}},
+        ...[['overview','📊 Обзор'],['clients','🏢 Клиенты'],['ops','🔧 Операции']].map(([v,l])=>
+          h('button',{key:v,onClick:()=>setTab(v),style:{
+            padding:'6px 14px',borderRadius:6,fontSize:12,fontWeight:600,
+            background:tab===v?'rgba(245,158,11,.1)':'transparent',
+            color:tab===v?'#f59e0b':'#475569',
+            border:tab===v?'1px solid #f59e0b30':'1px solid transparent',transition:'all .15s'}},l)
+        )
+      ),
+      // Period
+      h('div',{style:{display:'flex',gap:3,background:'#071224',border:'1px solid #0f2847',borderRadius:8,padding:3}},
+        ...[['week','Неделя'],['month','Месяц']].map(([v,l])=>
+          h('button',{key:v,onClick:()=>setPeriod(v),style:{
+            padding:'5px 12px',borderRadius:5,fontSize:12,fontWeight:600,
+            background:period===v?'#f59e0b':'transparent',
+            color:period===v?'#000':'#475569',transition:'all .15s'}},l)
+        )
+      )
+    ),
+
+    h('div',{style:{padding:'24px 28px',maxWidth:1400,margin:'0 auto'},className:'fade-in'},
+      // ── Client filter ──
+      h('div',{style:{display:'flex',gap:8,marginBottom:24,alignItems:'center'}},
+        h('span',{style:{fontSize:11,color:'#334155',fontWeight:700,letterSpacing:'0.7px'}},'КЛИЕНТ'),
+        ...[['all','Все клиенты','#64748b'],['magnit','Magnit Cosmetics','#f59e0b'],['ozon','Ozon Bond','#38bdf8']].map(([v,l,c])=>
+          h('button',{key:v,onClick:()=>setClient(v),style:{
+            padding:'6px 18px',borderRadius:20,fontSize:12,fontWeight:600,
+            border:`1px solid ${client===v?c:'#0f2847'}`,
+            background:client===v?`${c}18`:'transparent',
+            color:client===v?c:'#334155',transition:'all .15s'}},l)
+        )
+      ),
+
+      // ════ OVERVIEW ════
+      tab==='overview'&&h(Fragment,null,
+        // KPI row
+        h('div',{style:{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:14,marginBottom:24}},
+          h(KCard,{label:'Итого выручка',icon:'💰',color:'#f59e0b',
+            value:fSom(kpiRevenue,true), sub:`${totals.weeks} ${period==='week'?'нед.':'мес.'}`}),
+          h(KCard,{label:'Опер. выручка (без admin)',icon:'📦',color:'#22d3ee',
+            value:fSom(kpiOps,true), sub:`${fInt(totals.opsCount)} операций`}),
+          h(KCard,{label:'Admin fee',icon:'🏢',color:'#a78bfa',
+            value:fSom(kpiAdmin,true), sub:'15 млн сум × мес × клиент'}),
+          h(KCard,{label:'Последний период',icon:'📈',color:'#34d399',
+            value:fSom(kpiLast,true), delta:totals.delta})
+        ),
+
+        // Main chart
+        h(Panel,{style:{marginBottom:20}},
+          h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:22}},
+            h('div',null,
+              h('div',{style:{fontSize:16,fontWeight:700,marginBottom:3}},'Выручка по периодам'),
+              h('div',{style:{fontSize:12,color:'#334155'}},
+                client==='all'?'Magnit + Ozon · стэк':
+                  `${client==='magnit'?'Magnit Cosmetics':'Ozon Bond'} · операционная выручка`
+              )
+            ),
+            h('div',{style:{display:'flex',gap:14,fontSize:12}},
+              client!=='ozon'&&h('div',{style:{display:'flex',alignItems:'center',gap:5,color:'#475569'}},
+                h('div',{style:{width:10,height:10,borderRadius:2,background:'#f59e0b'}}),'Magnit'),
+              client!=='magnit'&&h('div',{style:{display:'flex',alignItems:'center',gap:5,color:'#475569'}},
+                h('div',{style:{width:10,height:10,borderRadius:2,background:'#38bdf8'}}),'Ozon')
+            )
+          ),
+          h(ResponsiveContainer,{width:'100%',height:280},
+            client==='all'
+              ? h(BarChart,{data:chartData,margin:{top:4,right:4,bottom:0,left:20}},
+                  h(CartesianGrid,{strokeDasharray:'3 3',stroke:'#0f2847',vertical:false}),
+                  h(XAxis,{dataKey:'label',tick:{fill:'#334155',fontSize:11},axisLine:false,tickLine:false,tickFormatter:v=>xLabel(v,period)}),
+                  h(YAxis,{tick:{fill:'#334155',fontSize:11},axisLine:false,tickLine:false,tickFormatter:v=>fSom(v,true).replace(' сум','')}),
+                  h(Tooltip,{content:h(props=>h(ChartTip,{...props,period}))}),
+                  h(Bar,{dataKey:'revenue_magnit',name:'Magnit',stackId:'a',fill:'#f59e0b',fillOpacity:.85,radius:[0,0,0,0]}),
+                  h(Bar,{dataKey:'revenue_ozon',name:'Ozon',stackId:'a',fill:'#38bdf8',fillOpacity:.85,radius:[3,3,0,0]})
+                )
+              : h(AreaChart,{data:chartData,margin:{top:4,right:4,bottom:0,left:20}},
+                  h('defs',null,
+                    h('linearGradient',{id:'cGrad',x1:'0',y1:'0',x2:'0',y2:'1'},
+                      h('stop',{offset:'0%',stopColor:acColor,stopOpacity:.25}),
+                      h('stop',{offset:'100%',stopColor:acColor,stopOpacity:0})
+                    )
+                  ),
+                  h(CartesianGrid,{strokeDasharray:'3 3',stroke:'#0f2847',vertical:false}),
+                  h(XAxis,{dataKey:'label',tick:{fill:'#334155',fontSize:11},axisLine:false,tickLine:false,tickFormatter:v=>xLabel(v,period)}),
+                  h(YAxis,{tick:{fill:'#334155',fontSize:11},axisLine:false,tickLine:false,tickFormatter:v=>fSom(v,true).replace(' сум','')}),
+                  h(Tooltip,{content:h(props=>h(ChartTip,{...props,period}))}),
+                  h(Area,{type:'monotone',dataKey:client==='magnit'?'revenue_magnit':'revenue_ozon',
+                    name:client==='magnit'?'Magnit':'Ozon',stroke:acColor,strokeWidth:2.5,
+                    fill:'url(#cGrad)',dot:{fill:acColor,r:3,strokeWidth:0}})
+                )
+          )
+        ),
+
+        // Table
+        h(Panel,null,
+          h('div',{style:{fontSize:15,fontWeight:700,marginBottom:18}},
+            `Последние ${Math.min(chartData.length,8)} ${period==='week'?'недели':'месяца'}`),
+          h('div',{style:{overflowX:'auto'}},
+            h('table',{style:{width:'100%',borderCollapse:'collapse'}},
+              h('thead',null,h('tr',null,
+                ...['Период','Magnit (опер.)','Magnit admin','Ozon (опер.)','Ozon admin','Итого'].map(hd=>
+                  h('th',{key:hd,style:{padding:'8px 14px',textAlign:'left',fontSize:11,
+                    color:'#334155',fontWeight:700,borderBottom:'1px solid #0f2847',whiteSpace:'nowrap'}},hd)
+                )
+              )),
+              h('tbody',null,
+                ...[...chartData].reverse().slice(0,8).map((r,i)=>
+                  h('tr',{key:i,style:{transition:'background .1s'}},
+                    h('td',{style:{padding:'10px 14px',fontSize:13,fontWeight:700,color:'#94a3b8',fontFamily:'monospace'}},
+                      `${xLabel(r.label,period)} ${r.label}`),
+                    h('td',{style:{padding:'10px 14px',fontSize:12,fontFamily:'monospace',color:'#f59e0b'}},
+                      fSom(r.revenue_magnit,true)),
+                    h('td',{style:{padding:'10px 14px',fontSize:12,fontFamily:'monospace',color:'#a78bfa'}},
+                      period==='month'&&r.revenue_magnit>0?fSom(ADMIN_FEE,true):'—'),
+                    h('td',{style:{padding:'10px 14px',fontSize:12,fontFamily:'monospace',color:'#38bdf8'}},
+                      r.revenue_ozon>0?fSom(r.revenue_ozon,true):h('span',{style:{color:'#334155'}},'нет данных')),
+                    h('td',{style:{padding:'10px 14px',fontSize:12,fontFamily:'monospace',color:'#a78bfa'}},
+                      period==='month'&&r.revenue_ozon>0?fSom(ADMIN_FEE,true):'—'),
+                    h('td',{style:{padding:'10px 14px',fontSize:13,fontWeight:700,fontFamily:'monospace',color:'#34d399'}},
+                      fSom(r.total,true))
+                  )
+                )
+              )
+            )
+          )
+        )
+      ),
+
+      // ════ CLIENTS ════
+      tab==='clients'&&h('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:20}},
+        ...Object.entries(CLIENT_META).map(([code,meta])=>{
+          const isM=code==='magnit_cosmetic';
+          const rev   = isM?totals.revM:totals.revO;
+          const admin = isM?totals.admM:totals.admO;
+          const total = isM?totals.totM:totals.totO;
+          const opsC  = ops.filter(o=>o.client_id===meta.id).length;
+          const months= new Set(ops.filter(o=>o.client_id===meta.id).map(o=>o.operation_date.slice(0,7))).size;
+          const hasData= rev>0;
+          const clientOps=ops.filter(o=>o.client_id===meta.id);
+          const bk={};
+          clientOps.forEach(o=>{const r=opRevenue(o);bk[o.operation_code]=(bk[o.operation_code]||0)+r;});
+          const arr=Object.entries(bk).sort((a,b)=>b[1]-a[1]).slice(0,4);
+          const bkTotal=arr.reduce((s,[,v])=>s+v,0);
+
+          return h('div',{key:code,style:{background:'linear-gradient(135deg,#050f1f,#081628)',
+            border:`1px solid ${meta.color}30`,borderRadius:16,padding:'28px',position:'relative',overflow:'hidden'}},
+            h('div',{style:{position:'absolute',top:0,left:0,right:0,height:3,
+              background:`linear-gradient(90deg,${meta.color},transparent)`}}),
+            h('div',{style:{display:'flex',alignItems:'center',gap:12,marginBottom:24}},
+              h('div',{style:{width:44,height:44,borderRadius:10,background:`${meta.color}20`,
+                border:`1px solid ${meta.color}40`,display:'flex',alignItems:'center',
+                justifyContent:'center',fontSize:20}},meta.emoji),
+              h('div',null,
+                h('div',{style:{fontSize:16,fontWeight:800}},meta.label),
+                h('div',{style:{fontSize:11,color:'#475569'}},isM?'ИП ООО «Сфера Восток»':'ООО «Интернет Решения» (OZON)')
+              ),
+              h('div',{style:{marginLeft:'auto'}},
+                h('span',{style:{padding:'4px 10px',borderRadius:20,fontSize:11,fontWeight:700,
+                  background:hasData?`${meta.color}20`:'rgba(100,116,139,.15)',
+                  color:hasData?meta.color:'#64748b',
+                  border:`1px solid ${hasData?meta.color+'40':'#1e293b'}`}},
+                  hasData?'● Активен':'○ Ожидает данных')
+              )
+            ),
+            h('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12,marginBottom:20}},
+              ...([
+                ['Операционная выручка',fSom(rev,true),meta.color],
+                ['Admin fee',fSom(admin,true),'#a78bfa'],
+                ['Итого',fSom(total,true),'#34d399'],
+                ['Операций / месяцев',`${fInt(opsC)} / ${months}`,'#94a3b8'],
+              ]).map(([l,v,c])=>h('div',{key:l,style:{background:'#071224',borderRadius:10,padding:'12px 14px'}},
+                h('div',{style:{fontSize:10,color:'#334155',marginBottom:4,fontWeight:600,
+                  textTransform:'uppercase',letterSpacing:'0.5px'}},l),
+                h('div',{style:{fontSize:15,fontWeight:800,color:c,fontFamily:'monospace'}},v)
+              ))
+            ),
+            hasData&&arr.length>0&&h('div',null,
+              h('div',{style:{fontSize:11,color:'#334155',fontWeight:700,marginBottom:10,
+                textTransform:'uppercase',letterSpacing:'0.5px'}},'Структура выручки'),
+              ...arr.map(([opCode,val],i)=>h('div',{key:opCode,style:{marginBottom:8}},
+                h('div',{style:{display:'flex',justifyContent:'space-between',marginBottom:4}},
+                  h('span',{style:{fontSize:11,color:'#94a3b8'}},OP_LABELS[opCode]||opCode),
+                  h('span',{style:{fontSize:11,color:meta.color,fontFamily:'monospace',fontWeight:700}},
+                    fSom(val,true))
+                ),
+                h('div',{style:{height:3,background:'#0f2847',borderRadius:2,overflow:'hidden'}},
+                  h('div',{style:{height:'100%',width:`${bkTotal>0?(val/bkTotal)*100:0}%`,
+                    background:`linear-gradient(90deg,${OP_COLORS[i]},${OP_COLORS[i]}80)`,
+                    borderRadius:2,transition:'width .5s ease'}})
+                )
+              ))
+            ),
+            !hasData&&h('div',{style:{textAlign:'center',padding:'24px 0',color:'#334155',fontSize:13}},
+              h('div',{style:{fontSize:32,marginBottom:8,opacity:.4}},'📋'),
+              'Операции пока не загружены.',h('br'),
+              h('span',{style:{fontSize:12}},'Тарифы настроены и готовы к биллингу.')
+            )
+          );
+        })
+      ),
+
+      // ════ OPS ════
+      tab==='ops'&&h('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:20}},
+        h(Panel,null,
+          h('div',{style:{fontSize:15,fontWeight:700,marginBottom:4}},'Выручка по типам операций'),
+          h('div',{style:{fontSize:12,color:'#334155',marginBottom:20}},
+            client==='all'?'Все клиенты':client==='magnit'?'Magnit Cosmetics':'Ozon Bond'),
+          h(ResponsiveContainer,{width:'100%',height:280},
+            h(BarChart,{data:opBreakdown,layout:'vertical',barSize:14,margin:{top:0,right:10,bottom:0,left:115}},
+              h(CartesianGrid,{strokeDasharray:'3 3',stroke:'#0f2847',horizontal:false}),
+              h(XAxis,{type:'number',tick:{fill:'#334155',fontSize:10},axisLine:false,tickLine:false,
+                tickFormatter:v=>fSom(v,true).replace(' сум','')}),
+              h(YAxis,{type:'category',dataKey:'code',tick:{fill:'#94a3b8',fontSize:10},
+                axisLine:false,tickLine:false,width:110,tickFormatter:v=>OP_LABELS[v]||v}),
+              h(Tooltip,{formatter:v=>[fSom(v,true),'Выручка'],
+                contentStyle:{background:'#071224',border:'1px solid #1e3a5f',borderRadius:8,fontSize:12}}),
+              h(Bar,{dataKey:'revenue',radius:[0,4,4,0]},
+                ...opBreakdown.map((_,i)=>h(Cell,{key:i,fill:OP_COLORS[i%OP_COLORS.length]}))
+              )
+            )
+          )
+        ),
+        h(Panel,null,
+          h('div',{style:{fontSize:15,fontWeight:700,marginBottom:18}},'Детальная таблица'),
+          h('table',{style:{width:'100%',borderCollapse:'collapse'}},
+            h('thead',null,h('tr',null,
+              ...['Операция','Кол-во','Выручка','Доля'].map(hd=>
+                h('th',{key:hd,style:{padding:'8px 10px',textAlign:'left',fontSize:10,
+                  color:'#334155',fontWeight:700,borderBottom:'1px solid #0f2847',
+                  textTransform:'uppercase',letterSpacing:'0.5px'}},hd)
+              )
+            )),
+            h('tbody',null,
+              ...(()=>{
+                const tot=opBreakdown.reduce((s,o)=>s+o.revenue,0);
+                return opBreakdown.map((o,i)=>h('tr',{key:o.code},
+                  h('td',{style:{padding:'9px 10px',fontSize:12}},
+                    h('div',{style:{display:'flex',alignItems:'center',gap:7}},
+                      h('div',{style:{width:8,height:8,borderRadius:2,flexShrink:0,
+                        background:OP_COLORS[i%OP_COLORS.length]}}),
+                      OP_LABELS[o.code]||o.code
+                    )
+                  ),
+                  h('td',{style:{padding:'9px 10px',fontSize:12,color:'#64748b',fontFamily:'monospace'}},
+                    fInt(Math.round(o.qty))),
+                  h('td',{style:{padding:'9px 10px',fontSize:12,fontFamily:'monospace',
+                    color:OP_COLORS[i%OP_COLORS.length],fontWeight:700}},fSom(o.revenue,true)),
+                  h('td',{style:{padding:'9px 10px'}},
+                    h('div',{style:{display:'flex',alignItems:'center',gap:6}},
+                      h('div',{style:{height:3,background:'#0f2847',borderRadius:2,width:50,overflow:'hidden'}},
+                        h('div',{style:{height:'100%',width:`${tot>0?(o.revenue/tot)*100:0}%`,
+                          background:OP_COLORS[i%OP_COLORS.length],borderRadius:2}})),
+                      h('span',{style:{fontSize:10,color:'#475569',fontFamily:'monospace'}},
+                        `${tot>0?((o.revenue/tot)*100).toFixed(0):0}%`)
+                    )
+                  )
+                ));
+              })()
+            )
+          ),
+          opBreakdown.length===0&&h('div',{style:{textAlign:'center',padding:32,color:'#334155',fontSize:13}},
+            'Нет данных по выбранному клиенту')
+        )
+      )
+    )
+  );
+}
+
+createRoot(document.getElementById('root')).render(h(App));
+</script>
+</body>
+</html>
